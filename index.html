@@ -1,0 +1,429 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Una carta para ti</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Great+Vibes&family=Montserrat:wght@400;500&display=swap" rel="stylesheet">
+
+<style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    min-height: 100svh;
+    overflow: hidden;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background:
+        radial-gradient(ellipse at center, #17243b 0%, #0a1425 55%, #030813 100%);
+    font-family: 'Cormorant Garamond', serif;
+    color: #f5eee3;
+}
+
+.scene {
+    width: 100%;
+    min-height: 100svh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    perspective: 1200px;
+    position: relative;
+}
+
+.glow {
+    position: absolute;
+    width: 380px;
+    height: 380px;
+    background: #527db8;
+    filter: blur(150px);
+    opacity: .13;
+    border-radius: 50%;
+    pointer-events: none;
+}
+
+.intro {
+    position: absolute;
+    top: 9%;
+    text-align: center;
+    width: 90%;
+    transition: opacity .7s ease;
+}
+
+.intro h1 {
+    font-size: clamp(19px, 4vw, 27px);
+    letter-spacing: 4px;
+    font-weight: 500;
+    text-transform: uppercase;
+    color: #e8e4dd;
+}
+
+.intro p {
+    font-family: 'Montserrat', sans-serif;
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: #aebbd0;
+    margin-top: 13px;
+}
+
+.envelope-wrapper {
+    position: relative;
+    width: min(390px, 88vw);
+    height: 260px;
+    cursor: pointer;
+    transform-style: preserve-3d;
+    transition: transform .8s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.envelope-wrapper:hover:not(.opening) {
+    transform: translateY(-7px);
+}
+
+.envelope {
+    position: absolute;
+    inset: 0;
+    background: #e9dfca;
+    border-radius: 4px;
+    box-shadow:
+        0 25px 65px rgba(0,0,0,.48),
+        0 3px 10px rgba(0,0,0,.25);
+    overflow: visible;
+}
+
+/* Textura del papel */
+.envelope::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 1px solid rgba(116,91,59,.28);
+    background:
+        repeating-linear-gradient(
+            0deg,
+            transparent 0px,
+            rgba(120,95,65,.025) 1px,
+            transparent 3px
+        );
+    pointer-events: none;
+    z-index: 5;
+}
+
+/* Solapa del sobre */
+.flap {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 52%;
+    background: #d8c9ad;
+    clip-path: polygon(0 0, 100% 0, 50% 100%);
+    transform-origin: top center;
+    transform: rotateX(0deg);
+    transition: transform 1s ease;
+    z-index: 7;
+    backface-visibility: visible;
+    filter: drop-shadow(0 3px 3px rgba(0,0,0,.13));
+}
+
+/* Parte frontal del sobre */
+.front {
+    position: absolute;
+    inset: 0;
+    background: #e9dfca;
+    clip-path: polygon(0 0, 50% 53%, 100% 0, 100% 100%, 0 100%);
+    z-index: 4;
+}
+
+/* Triángulos laterales */
+.side-left {
+    position: absolute;
+    inset: 0;
+    background: #d6c7aa;
+    clip-path: polygon(0 0, 50% 53%, 0 100%);
+    z-index: 3;
+}
+
+.side-right {
+    position: absolute;
+    inset: 0;
+    background: #cdbb9b;
+    clip-path: polygon(100% 0, 50% 53%, 100% 100%);
+    z-index: 3;
+}
+
+.bottom {
+    position: absolute;
+    inset: 0;
+    background: #e2d5bd;
+    clip-path: polygon(0 100%, 50% 53%, 100% 100%);
+    z-index: 3;
+}
+
+/* Carta interior */
+.letter {
+    position: absolute;
+    left: 7%;
+    top: 8%;
+    width: 86%;
+    height: 84%;
+    background: #fffaf0;
+    color: #514331;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 22px 15px;
+    box-shadow: 0 2px 12px rgba(0,0,0,.12);
+    transition:
+        transform 1.5s cubic-bezier(.2,.75,.2,1),
+        z-index 0s linear .5s;
+}
+
+.letter::before {
+    content: "";
+    position: absolute;
+    inset: 9px;
+    border: 1px solid rgba(147,119,78,.35);
+    pointer-events: none;
+}
+
+.letter .small {
+    font-family: 'Montserrat', sans-serif;
+    font-size: 8px;
+    letter-spacing: 3px;
+    color: #9b8664;
+    margin-bottom: 12px;
+}
+
+.letter .script {
+    font-family: 'Great Vibes', cursive;
+    font-size: clamp(27px, 7vw, 39px);
+    color: #345b89;
+}
+
+.letter .heart {
+    font-size: 19px;
+    color: #527db8;
+    margin-top: 9px;
+}
+
+.letter .line {
+    width: 55px;
+    height: 1px;
+    background: #b9a47e;
+    margin-top: 12px;
+}
+
+/* Sello de cera */
+.seal {
+    position: absolute;
+    width: 65px;
+    height: 65px;
+    left: 50%;
+    top: 48%;
+    transform: translate(-50%, -50%);
+    z-index: 9;
+    border-radius: 50%;
+    background:
+        radial-gradient(circle at 35% 30%, #789cc5, #315783 55%, #183858);
+    border: 2px solid #a9bfd9;
+    box-shadow:
+        0 3px 10px rgba(0,0,0,.3),
+        inset 0 0 0 3px rgba(220,235,255,.15);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    color: #e7effa;
+    font-size: 26px;
+    transition: opacity .4s, transform .5s;
+}
+
+/* Instrucción */
+.instruction {
+    position: absolute;
+    bottom: 10%;
+    font-family: 'Montserrat', sans-serif;
+    font-size: 10px;
+    letter-spacing: 2px;
+    color: #b2bfd1;
+    text-align: center;
+    transition: opacity .5s;
+    animation: breathe 2.5s ease-in-out infinite;
+}
+
+@keyframes breathe {
+    0%, 100% { opacity: .55; }
+    50% { opacity: 1; }
+}
+
+/* Apertura */
+.envelope-wrapper.opening {
+    cursor: default;
+    pointer-events: none;
+}
+
+.opening .flap {
+    transform: rotateX(180deg);
+    z-index: 1;
+}
+
+.opening .seal {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(.4);
+}
+
+.opening .letter {
+    transform: translateY(-175px);
+    z-index: 10;
+}
+
+.opening .front {
+    transition: opacity .8s ease 1.2s;
+    opacity: .2;
+}
+
+.opening .side-left,
+.opening .side-right,
+.opening .bottom {
+    transition: opacity .8s ease 1.2s;
+    opacity: .2;
+}
+
+.scene.fade-out {
+    animation: fadeOut 1s ease forwards;
+}
+
+@keyframes fadeOut {
+    to {
+        opacity: 0;
+        transform: scale(1.04);
+    }
+}
+
+.intro.hide,
+.instruction.hide {
+    opacity: 0;
+}
+
+@media (max-width: 480px) {
+    .envelope-wrapper {
+        width: min(340px, 88vw);
+        height: 225px;
+    }
+
+    .intro {
+        top: 13%;
+    }
+
+    .intro h1 {
+        letter-spacing: 2px;
+    }
+
+    .instruction {
+        bottom: 13%;
+        font-size: 9px;
+    }
+
+    .seal {
+        width: 58px;
+        height: 58px;
+    }
+
+    .opening .letter {
+        transform: translateY(-145px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: .01ms !important;
+        transition-duration: .01ms !important;
+    }
+}
+</style>
+</head>
+
+<body>
+
+<div class="scene" id="scene">
+    <div class="glow"></div>
+
+    <header class="intro" id="intro">
+        <h1>Para la niña más linda del mundo</h1>
+    </header>
+
+    <div class="envelope-wrapper" id="envelope" role="button"
+         tabindex="0" aria-label="Abrir la carta">
+
+        <div class="envelope">
+            <div class="letter">
+                <span class="small">UNA CARTA ESPECIAL</span>
+                <span class="script">Para ti...</span>
+                <span class="heart">♥</span>
+                <span class="line"></span>
+            </div>
+
+            <div class="side-left"></div>
+            <div class="side-right"></div>
+            <div class="bottom"></div>
+            <div class="front"></div>
+            <div class="flap"></div>
+
+            <div class="seal">♥</div>
+        </div>
+    </div>
+
+    <p class="instruction" id="instruction">
+        TOCA EL SOBRE PARA ABRIR
+    </p>
+</div>
+
+<script>
+const envelope = document.getElementById("envelope");
+const scene = document.getElementById("scene");
+const intro = document.getElementById("intro");
+const instruction = document.getElementById("instruction");
+
+let opened = false;
+
+function openLetter() {
+    if (opened) return;
+    opened = true;
+
+    envelope.classList.add("opening");
+    intro.classList.add("hide");
+    instruction.classList.add("hide");
+
+    // La carta sale del sobre y luego aparece el jardín.
+    setTimeout(() => {
+        scene.classList.add("fade-out");
+    }, 1900);
+
+    setTimeout(() => {
+        window.location.href = "Lirios_Azules.html";
+    }, 2900);
+}
+
+envelope.addEventListener("click", openLetter);
+
+envelope.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openLetter();
+    }
+});
+</script>
+
+</body>
+</html>

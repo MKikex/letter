@@ -1,0 +1,1431 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#020817">
+<title>Blue Lily — Interactive 3D</title>
+
+<style>
+  *{box-sizing:border-box}
+  html,body{
+    margin:0;width:100%;height:100%;min-height:100%;
+    background:#020817;overflow:hidden;overscroll-behavior:none
+  }
+  body{position:fixed;inset:0;font-family:system-ui,sans-serif}
+  canvas{
+    position:fixed;inset:0;width:100%;height:100%;
+    display:block;touch-action:none;cursor:grab;outline:none
+  }
+  canvas:active{cursor:grabbing}
+  .hint{
+    position:fixed;left:50%;
+    bottom:max(16px,env(safe-area-inset-bottom));
+    transform:translateX(-50%);z-index:2;
+    padding:8px 13px;
+    border:1px solid rgba(133,190,255,.16);
+    border-radius:999px;background:rgba(3,13,32,.42);
+    color:rgba(205,226,255,.68);
+    font:11px/1.2 system-ui,sans-serif;
+    letter-spacing:.08em;white-space:nowrap;
+    pointer-events:none;backdrop-filter:blur(8px);
+    -webkit-backdrop-filter:blur(8px);
+    transition:opacity .8s ease
+  }
+  .hint.hide{opacity:0}
+  @media (max-width:600px){
+    .hint{
+      font-size:10px;
+      bottom:max(12px,env(safe-area-inset-bottom))
+    }
+  }
+</style>
+</head>
+
+<body>
+<canvas id="gl" aria-label="Lirio azul 3D interactivo"></canvas>
+<div class="hint" id="hint">UNA FLOR PARA OTRA FLOR</div>
+
+<script>
+'use strict';
+
+const TAU = Math.PI * 2;
+const cv = document.getElementById('gl');
+
+const gl = cv.getContext('webgl', {
+  antialias:false,
+  alpha:false,
+  depth:true,
+  preserveDrawingBuffer:false,
+  powerPreference:'high-performance'
+});
+
+if (!gl) {
+  document.body.innerHTML =
+    '<p style="color:#dcecff;text-align:center;padding:2rem;font:16px system-ui">Este navegador no pudo iniciar WebGL. Prueba con Chrome o actualiza el navegador.</p>';
+  throw new Error('WebGL no disponible');
+}
+
+const IS_MOBILE =
+  matchMedia('(pointer:coarse)').matches ||
+  Math.min(screen.width, screen.height) < 700;
+
+const QUALITY = IS_MOBILE ? 0.58 : 0.88;
+
+/* -------------------------------------------------------
+   UTILIDADES
+------------------------------------------------------- */
+
+let _s = 20261110;
+
+function rand() {
+  _s = (_s * 1664525 + 1013904223) >>> 0;
+  return _s / 4294967296;
+}
+
+const rnd = (a,b) => a + rand() * (b-a);
+const clamp = (x,a=0,b=1) => x<a ? a : x>b ? b : x;
+
+const smooth = (a,b,x) => {
+  x = clamp((x-a)/(b-a));
+  return x*x*(3-2*x);
+};
+
+const mix3 = (a,b,t) => [
+  a[0]+(b[0]-a[0])*t,
+  a[1]+(b[1]-a[1])*t,
+  a[2]+(b[2]-a[2])*t
+];
+
+const norm = v => {
+  const l = Math.hypot(v[0],v[1],v[2]) || 1;
+  return [v[0]/l,v[1]/l,v[2]/l];
+};
+
+const cross = (a,b) => [
+  a[1]*b[2]-a[2]*b[1],
+  a[2]*b[0]-a[0]*b[2],
+  a[0]*b[1]-a[1]*b[0]
+];
+
+const LIGHT = norm([-0.35,0.55,0.78]);
+
+/* -------------------------------------------------------
+   DATOS DE LA ESCENA
+------------------------------------------------------- */
+
+const PTS = [];
+const HAIR = [];
+const CONN = [];
+const surfSamples = [];
+
+function put(arr,p,c,v,seed,flag) {
+  arr.push(
+    p[0],p[1],p[2],
+    c[0],c[1],c[2],
+    v[0],v[1],v[2],
+    seed,flag
+  );
+}
+
+function frame(center,axis) {
+  const Z = norm(axis);
+
+  let X = cross([0,1,0],Z);
+  if (Math.hypot(...X)<1e-3) X=[1,0,0];
+
+  X = norm(X);
+  const Y = cross(Z,X);
+
+  return {
+    pt:p => [
+      center[0]+X[0]*p[0]+Y[0]*p[1]+Z[0]*p[2],
+      center[1]+X[1]*p[0]+Y[1]*p[1]+Z[1]*p[2],
+      center[2]+X[2]*p[0]+Y[2]*p[1]+Z[2]*p[2]
+    ],
+
+    dir:p => [
+      X[0]*p[0]+Y[0]*p[1]+Z[0]*p[2],
+      X[1]*p[0]+Y[1]*p[1]+Z[1]*p[2],
+      X[2]*p[0]+Y[2]*p[1]+Z[2]*p[2]
+    ]
+  };
+}
+
+/* -------------------------------------------------------
+   SUPERFICIE DE LOS PÉTALOS
+------------------------------------------------------- */
+
+function petalSurface(o) {
+  const N = 140;
+
+  const R = new Float32Array(N+1);
+  const Zt = new Float32Array(N+1);
+  const PH = new Float32Array(N+1);
+
+  let r = 0.03*o.L;
+  let z = 0;
+
+  for (let i=0;i<=N;i++) {
+    const u=i/N;
+    const ph=o.phi0+o.a1*u+o.a2*u*u*u;
+
+    R[i]=r;
+    Zt[i]=z;
+    PH[i]=ph;
+
+    r+=Math.sin(ph)*o.L/N;
+    z+=Math.cos(ph)*o.L/N;
+  }
+
+  const ca=Math.cos(o.az);
+  const sa=Math.sin(o.az);
+
+  const width = u =>
+    o.W*Math.pow(
+      Math.sin(Math.PI*Math.pow(clamp(u,0,1),0.78)),
+      0.72
+    );
+
+  function pos(u,v) {
+    const uc=clamp(u,0,1);
+    const f=uc*N;
+    const i=Math.min(N-1,f|0);
+    const t=f-i;
+
+    const rr=R[i]+(R[i+1]-R[i])*t;
+    const zz=Zt[i]+(Zt[i+1]-Zt[i])*t;
+    const ph=PH[i]+(PH[i+1]-PH[i])*t;
+
+    const w=width(uc);
+    const nr=-Math.cos(ph);
+    const nz=Math.sin(ph);
+
+    const tw=o.tw*uc;
+    const ct=Math.cos(tw);
+    const st=Math.sin(tw);
+
+    const off=w*(
+      -o.k*v*v
+      +o.ruf*Math.sin(uc*o.fr+o.ph+v*1.3)*v*v*smooth(0.15,0.6,uc)
+      +o.ruf*0.5*Math.sin(uc*o.fr*2.3+o.ph*2-v*2.0)*Math.abs(v)*v*v*uc
+      -0.10*Math.exp(-(v*v)/0.02)
+    );
+
+    const sv=v*w;
+    const sideAmt=sv*ct-off*st;
+    const nAmt=sv*st+off*ct;
+
+    const rad=rr+nr*nAmt;
+    const zloc=zz+nz*nAmt;
+    const tang=sideAmt+o.bend*uc*uc*o.L;
+
+    return [
+      ca*rad-sa*tang,
+      sa*rad+ca*tang,
+      zloc
+    ];
+  }
+
+  function inner(u) {
+    const i=Math.round(clamp(u,0,1)*N);
+    const ph=PH[i];
+
+    return [
+      -Math.cos(ph)*ca,
+      -Math.cos(ph)*sa,
+      Math.sin(ph)
+    ];
+  }
+
+  return {pos,width,inner};
+}
+
+/* -------------------------------------------------------
+   PALETA DE COLORES
+------------------------------------------------------- */
+
+const C = {
+  blue:[0.035,0.22,0.78],
+  azure:[0.12,0.48,1.0],
+  pale:[0.72,0.90,1.0],
+  deep:[0.012,0.055,0.30],
+  nectar:[0.30,0.72,1.0],
+  backPink:[0.045,0.20,0.56],
+  backGreen:[0.12,0.36,0.48],
+  wiltY:[0.22,0.43,0.66],
+  wiltP:[0.38,0.58,0.78],
+  leafD:[0.035,0.16,0.075],
+  leafL:[0.16,0.40,0.22]
+};
+
+/* -------------------------------------------------------
+   CREACIÓN DE PÉTALOS
+------------------------------------------------------- */
+
+function addPetal(fr,o,mode,nPts,nHair) {
+  const S=petalSurface(o);
+  const spots=[];
+
+  if (mode!=='leaf') {
+    const count=mode==='lily'?110:40;
+
+    for (let i=0;i<count;i++) {
+      spots.push([
+        0.07+0.62*Math.pow(rand(),1.25),
+        rnd(-0.8,0.8),
+        rnd(0.004,0.011)*o.L
+      ]);
+    }
+  }
+
+  for (let i=0;i<Math.floor(nPts*QUALITY);i++) {
+    const u=Math.pow(rand(),0.85);
+    const v=rnd(-1,1);
+    const av=Math.abs(v);
+
+    const P=S.pos(u,v);
+    const e=0.004;
+
+    const Pu=S.pos(u+e,v);
+    const Pv=S.pos(u,v+e);
+
+    let nl=norm(cross(
+      [Pu[0]-P[0],Pu[1]-P[1],Pu[2]-P[2]],
+      [Pv[0]-P[0],Pv[1]-P[1],Pv[2]-P[2]]
+    ));
+
+    const ni=S.inner(u);
+
+    if (nl[0]*ni[0]+nl[1]*ni[1]+nl[2]*ni[2]<0) {
+      nl=[-nl[0],-nl[1],-nl[2]];
+    }
+
+    let n=fr.dir(nl);
+    const W=fr.pt(P);
+
+    let front=n[2]>0;
+    if (!front) n=[-n[0],-n[1],-n[2]];
+
+    let c;
+
+    if (mode==='leaf') {
+      c=mix3(C.leafD,C.leafL,0.25+0.5*rand()*u);
+      if (av<0.06) c=mix3(c,C.leafL,0.6);
+
+    } else if (mode==='wilt') {
+      c=mix3(
+        C.wiltY,
+        C.wiltP,
+        smooth(0.25,0.9,av)*0.8+0.15*Math.sin(u*9+v*3)
+      );
+
+      c=mix3(c,C.pale,smooth(0.86,1,av)*0.8);
+
+    } else if (front) {
+      c=mix3(C.blue,C.azure,smooth(0.22,0.88,av));
+
+      if (av<0.13 && u>0.22) {
+        c=mix3(c,C.deep,0.48*(1-av/0.13));
+      }
+
+      c=mix3(
+        c,C.pale,
+        Math.max(
+          smooth(0.78,1.0,av)*0.9,
+          smooth(0.88,1,u)*0.55
+        )
+      );
+
+      const centralVein=Math.exp(-Math.pow(v/0.045,2))*0.20;
+
+      const fineVeins=
+        Math.pow(Math.max(0,Math.sin(u*34+Math.abs(v)*9)),18)
+        *smooth(0.12,0.42,Math.abs(v))*0.055;
+
+      c=mix3(c,[0.68,0.88,1.0],clamp(centralVein+fineVeins));
+
+      const nect=
+        (1-smooth(0.12,0.5,u))
+        *(1-smooth(0.08,0.3+0.2*(1-u),av));
+
+      c=mix3(c,C.nectar,nect);
+
+    } else {
+      c=mix3(
+        C.backPink,
+        C.backGreen,
+        (1-smooth(0.0,0.35,av))*0.75
+      );
+
+      c=mix3(c,C.pale,smooth(0.8,1,av)*0.7);
+    }
+
+    if (mode!=='leaf' && (front || mode==='wilt')) {
+      const w=S.width(u);
+
+      for (let s=0;s<spots.length;s++) {
+        const sp=spots[s];
+        const du=(u-sp[0])*o.L;
+        const dv=(v-sp[1])*w;
+
+        if (du*du*0.5+dv*dv<sp[2]*sp[2]) {
+          c=mix3(c,C.deep,mode==='lily'?0.9:0.5);
+          break;
+        }
+      }
+    }
+
+    const diff=Math.max(
+      0,
+      n[0]*LIGHT[0]+n[1]*LIGHT[1]+n[2]*LIGHT[2]
+    );
+
+    let sh=
+      (0.36+0.8*diff)
+      *(0.55+0.45*smooth(0,0.3,u))
+      *(0.84+0.3*rand());
+
+    if (rand()<0.025) sh*=1.22;
+
+    c=[
+      Math.min(1,c[0]*sh),
+      Math.min(1,c[1]*sh),
+      Math.min(1,c[2]*sh)
+    ];
+
+    put(PTS,W,c,[0,0,0],rand(),0);
+
+    if (i%22===0) surfSamples.push(W);
+  }
+
+  for (let i=0;i<Math.floor(nHair*QUALITY);i++) {
+    const u=0.06+0.94*Math.pow(rand(),0.8);
+    const v=rand()<0.5?-1:1;
+
+    const P=S.pos(u,v);
+    const Q=S.pos(
+      Math.min(1.02,u+0.03*rnd(-1,2)),
+      v*1.3
+    );
+
+    let d=norm([
+      Q[0]-P[0],
+      Q[1]-P[1],
+      Q[2]-P[2]
+    ]);
+
+    d=norm([
+      d[0]+rnd(-.45,.45),
+      d[1]+rnd(-.45,.45),
+      d[2]+rnd(-.45,.45)
+    ]);
+
+    const len=
+      o.L*rnd(0.025,0.075)
+      *(rand()<0.08?2.2:1)
+      *(mode==='leaf'?0.6:1);
+
+    const W=fr.pt(P);
+    const V=fr.dir(d).map(x=>x*len);
+
+    const base=
+      mode==='leaf'?[0.45,0.6,0.3]:
+      mode==='wilt'?[0.95,0.88,0.6]:
+      [0.97,0.8,0.86];
+
+    const tip=
+      mode==='leaf'?[0.7,0.8,0.55]:
+      [1,0.95,0.96];
+
+    const seed=rand();
+
+    put(HAIR,W,base,V,seed,0);
+    put(HAIR,W,tip,V,seed,1);
+  }
+}
+
+/* -------------------------------------------------------
+   CONFIGURACIÓN DE PÉTALOS
+------------------------------------------------------- */
+
+function petalOpts(L,az,inner,droop) {
+  return {
+    L:L*rnd(0.9,1.06),
+    W:L*(inner?rnd(0.2,0.235):rnd(0.15,0.18)),
+    az,
+
+    phi0:droop?rnd(0.05,0.25):rnd(0.7,0.9),
+    a1:droop?rnd(0.3,0.7):rnd(0.9,1.25),
+    a2:droop?rnd(0.2,1.2):rnd(1.2,2.3),
+
+    tw:rnd(-1.0,1.0),
+    bend:rnd(-0.18,0.18),
+    k:rnd(0.22,0.4),
+    ruf:rnd(0.16,0.3),
+    fr:rnd(16,26),
+    ph:rnd(0,TAU)
+  };
+}
+
+/* -------------------------------------------------------
+   ESTAMBRES
+------------------------------------------------------- */
+
+function addStamens(fr,L) {
+  const base=rnd(0,TAU);
+
+  for (let i=0;i<7;i++) {
+    const pist=i===6;
+    const a=pist?rnd(0,TAU):base+i*TAU/6+rnd(-.25,.25);
+
+    const len=L*(pist?0.78:rnd(0.55,0.68));
+    const spread=pist?0.12:rnd(0.28,0.42);
+
+    const ca=Math.cos(a);
+    const sa=Math.sin(a);
+
+    const at=t=>{
+      const r=spread*len*t*t;
+      const z=len*t*(1-0.15*t);
+      return [ca*r,sa*r,z];
+    };
+
+    for (let k=0;k<Math.floor(520*QUALITY);k++) {
+      const t=rand();
+      const p=at(t);
+      const j=0.007*L;
+
+      const c=pist?
+        [0.42,0.78,1.0]:
+        mix3([0.40,0.78,1.0],[0.72,0.92,1.0],t);
+
+      const sh=rnd(0.7,1.15);
+
+      put(
+        PTS,
+        fr.pt([
+          p[0]+rnd(-j,j),
+          p[1]+rnd(-j,j),
+          p[2]+rnd(-j,j)
+        ]),
+        c.map(x=>Math.min(1,x*sh)),
+        [0,0,0],
+        rand(),
+        0
+      );
+    }
+
+    const tip=at(1);
+    const t0=at(0.96);
+
+    const ax=norm([
+      tip[0]-t0[0],
+      tip[1]-t0[1],
+      tip[2]-t0[2]
+    ]);
+
+    const side=norm(cross(ax,[ca,sa,0.3]));
+
+    for (let k=0;k<Math.floor((pist?160:420)*QUALITY);k++) {
+      const s=rnd(-1,1);
+      const th=rnd(0,TAU);
+
+      const rr=(pist?0.022:0.02)*L*Math.sqrt(1-s*s);
+
+      const along=pist?ax:side;
+      const o2=cross(along,pist?side:ax);
+      const hl=(pist?0.02:0.075)*L;
+
+      const p=[0,1,2].map(q=>
+        tip[q]
+        +along[q]*s*hl
+        +(o2[q]*Math.cos(th)+(pist?side[q]:ax[q])*Math.sin(th))*rr
+      );
+
+      const c=pist?
+        [0.22,0.62,0.96]:
+        mix3([0.025,0.12,0.48],[0.12,0.40,0.92],rand());
+
+      put(PTS,fr.pt(p),c,[0,0,0],rand(),0);
+    }
+  }
+}
+
+/* -------------------------------------------------------
+   LIRIOS Y HOJAS
+------------------------------------------------------- */
+
+function addLily(center,axis,L,opts={}) {
+  const fr=frame(center,axis);
+  const base=rnd(0,TAU);
+  const droop=!!opts.wilt;
+  const n=opts.n||15000;
+
+  for (let k=0;k<2;k++) {
+    for (let i=0;i<3;i++) {
+      const az=
+        base+i*TAU/3+(k?TAU/6:0)+rnd(-.12,.12);
+
+      addPetal(
+        fr,
+        petalOpts(L,az,k===1,droop),
+        droop?'wilt':'lily',
+        k?n:n*0.8|0,
+        droop?400:700
+      );
+    }
+  }
+
+  if (!droop) addStamens(fr,L);
+}
+
+function addLeaf(origin,axis,az,L) {
+  const fr=frame(origin,axis);
+
+  addPetal(fr,{
+    L,
+    W:L*0.13,
+    az,
+    phi0:rnd(0.9,1.3),
+    a1:rnd(0.2,0.6),
+    a2:rnd(0,0.5),
+    tw:rnd(-.5,.5),
+    bend:rnd(-.1,.1),
+    k:0.5,
+    ruf:0.05,
+    fr:9,
+    ph:rnd(0,TAU)
+  },'leaf',6500,160);
+}
+
+/* -------------------------------------------------------
+   CAPULLO
+------------------------------------------------------- */
+
+function addBud(center,axis,L) {
+  const fr=frame(center,axis);
+
+  for (let i=0;i<Math.floor(9000*QUALITY);i++) {
+    const s=rand();
+    const th=rnd(0,TAU);
+    const rib=Math.cos(3*th);
+
+    const rad=
+      0.17*L
+      *Math.pow(Math.sin(Math.PI*Math.pow(s,0.72)),0.8)
+      *(1+0.1*rib);
+
+    const p=fr.pt([
+      rad*Math.cos(th),
+      rad*Math.sin(th),
+      s*L
+    ]);
+
+    let n=fr.dir(norm([
+      Math.cos(th),
+      Math.sin(th),
+      0.25-s*0.5
+    ]));
+
+    if (n[2]<0) n=n.map(x=>-x);
+
+    let c=mix3(
+      [0.28,0.46,0.14],
+      [0.88,0.84,0.3],
+      smooth(0.05,0.55,s)
+    );
+
+    if (rib< -0.75) c=mix3(c,[0.3,0.4,0.1],0.6);
+
+    const sh=
+      (0.3+0.8*Math.max(
+        0,
+        n[0]*LIGHT[0]+n[1]*LIGHT[1]+n[2]*LIGHT[2]
+      ))*rnd(0.85,1.15);
+
+    put(
+      PTS,
+      p,
+      c.map(x=>Math.min(1,x*sh)),
+      [0,0,0],
+      rand(),
+      0
+    );
+
+    if (i%22===0) surfSamples.push(p);
+
+    if (i%22===0) {
+      const d=fr.dir(norm([
+        Math.cos(th)+rnd(-.4,.4),
+        Math.sin(th)+rnd(-.4,.4),
+        rnd(-.3,.5)
+      ])).map(x=>x*L*rnd(0.02,0.05));
+
+      const seed=rand();
+
+      put(HAIR,p,[0.9,0.88,0.5],d,seed,0);
+      put(HAIR,p,[1,1,0.85],d,seed,1);
+    }
+  }
+}
+
+/* -------------------------------------------------------
+   TALLOS
+------------------------------------------------------- */
+
+function addStem(a,ctrl,b,rad) {
+  for (let i=0;i<Math.floor(4200*QUALITY);i++) {
+    const t=rand();
+    const m=1-t;
+    const th=rnd(0,TAU);
+
+    const c=[0,1,2].map(q=>
+      m*m*a[q]+2*m*t*ctrl[q]+t*t*b[q]
+    );
+
+    const n=[Math.cos(th),0,Math.sin(th)];
+
+    const p=[
+      c[0]+n[0]*rad,
+      c[1],
+      c[2]+n[2]*rad
+    ];
+
+    const sh=
+      (0.25+0.75*Math.max(
+        0,
+        n[0]*LIGHT[0]+Math.abs(n[2])*LIGHT[2]
+      ))*rnd(0.8,1.15);
+
+    put(
+      PTS,
+      p,
+      [0.22*sh,0.42*sh,0.13*sh],
+      [0,0,0],
+      rand(),
+      0
+    );
+
+    if (i%40===0) surfSamples.push(p);
+  }
+}
+
+/* -------------------------------------------------------
+   CONSTRUCCIÓN DE TODA LA ESCENA
+------------------------------------------------------- */
+
+function buildScene() {
+  const root=[0.12,-2.5,-0.35];
+
+  const F=[
+    {c:[-0.52,0.80,0.00],a:[-0.72,0.28,0.63],L:1.15},
+    {c:[0.52,0.18,0.28],a:[0.30,0.02,0.95],L:1.2},
+    {c:[-0.60,-0.85,0.12],a:[-0.42,-0.5,0.75],L:1.18}
+  ];
+
+  const wilt={
+    c:[0.78,-0.8,-0.1],
+    a:[0.22,-0.95,0.2],
+    L:0.95
+  };
+
+  const bud={
+    c:[0.34,1.2,-0.3],
+    a:[0.25,0.95,0.15],
+    L:0.72
+  };
+
+  for (const f of [...F,wilt,bud]) {
+    const ax=norm(f.a);
+
+    const back=[
+      f.c[0]-ax[0]*0.7,
+      f.c[1]-ax[1]*0.7-0.3,
+      f.c[2]-ax[2]*0.7
+    ];
+
+    addStem(f.c,back,root,0.032);
+  }
+
+  addLeaf([0.05,0.75,-0.3],[0.2,0.9,0.3],0.3,0.9);
+  addLeaf([0.1,-0.2,-0.3],[-0.1,0.9,0.3],2.6,0.85);
+  addLeaf([0.2,-0.5,-0.35],[0.5,0.7,0.3],0.0,0.95);
+  addLeaf([0.1,-1.4,-0.3],[-0.5,0.6,0.4],3.3,0.8);
+  addLeaf([0.55,0.9,-0.4],[0.6,0.6,0.2],0.4,0.7);
+
+  addBud(bud.c,bud.a,bud.L);
+  addLily(wilt.c,wilt.a,wilt.L,{wilt:true,n:9000});
+
+  for (const f of F) addLily(f.c,f.a,f.L);
+
+  /* Conexiones entre puntos */
+
+  const bins=new Map();
+  const bh=0.022;
+
+  surfSamples.forEach((p,i)=>{
+    const k=Math.floor(p[1]/bh);
+
+    if (!bins.has(k)) bins.set(k,[]);
+    bins.get(k).push(i);
+  });
+
+  let made=0;
+  let guard=0;
+
+  const targetConnections=Math.floor(6000*QUALITY);
+  const maxAttempts=targetConnections*30;
+
+  while (made<targetConnections && guard++<maxAttempts) {
+    const a=surfSamples[rand()*surfSamples.length|0];
+
+    const row=bins.get(
+      Math.floor(a[1]/bh)+(rand()*3|0)-1
+    );
+
+    if (!row) continue;
+
+    const b=surfSamples[row[rand()*row.length|0]];
+    const dx=Math.abs(a[0]-b[0]);
+
+    if (dx<0.25 || dx>1.3) continue;
+
+    const z=Math.min(a[2],b[2])-rnd(0.2,0.5);
+    const g=rnd(0.3,0.9);
+    const col=[g,g*0.95,g*0.93];
+
+    put(CONN,[a[0],a[1],z],col,[0,0,0],rand(),0);
+    put(CONN,[b[0],b[1],z],col,[0,0,0],rand(),0);
+
+    made++;
+  }
+}
+
+buildScene();
+
+/* -------------------------------------------------------
+   SHADERS WEBGL
+------------------------------------------------------- */
+
+const VS=`
+attribute vec3 aPos, aCol, aVec;
+attribute vec2 aSF;
+
+uniform mat3 uR;
+uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair;
+
+varying vec4 vC;
+
+vec3 flow(vec3 p,float t){
+  return vec3(
+    sin(p.y*1.9+t*0.55)+0.6*sin(p.z*3.1+p.x*1.3+t*0.37),
+    sin(p.x*2.2+t*0.47+1.7)+0.6*sin(p.z*2.7-t*0.41+p.y*0.9),
+    sin(p.x*2.9+p.y*1.1+t*0.43)+0.6*sin(p.y*2.5-t*0.52)
+  );
+}
+
+void main(){
+  float s=aSF.x;
+  float tip=aSF.y;
+
+  vec3 p=aPos;
+
+  p+=0.045*flow(p,uT);
+  p+=0.012*flow(p*3.7+4.0,uT*1.9);
+
+  p+=0.0035*vec3(
+    sin(uT*2.3+s*90.0),
+    cos(uT*2.9+s*70.0),
+    sin(uT*1.7+s*50.0)
+  );
+
+  vec3 hv=aVec*uHair*(0.7+0.5*sin(uT*1.4+s*40.0));
+
+  hv+=length(aVec)*0.4*vec3(
+    sin(uT*2.1+s*61.0),
+    cos(uT*1.7+s*47.0),
+    sin(uT*1.3+s*29.0)
+  );
+
+  p+=tip*hv;
+
+  vec3 q=uR*p;
+  float w=6.0-q.z;
+
+  gl_Position=vec4(
+    q.x*uF/uAsp,
+    (q.y+0.22)*uF,
+    (-q.z*0.15-uBias)*w,
+    w
+  );
+
+  gl_PointSize=uPs*6.0/w;
+
+  vC=vec4(aCol,uAlpha*(1.0-0.45*tip));
+}
+`;
+
+const FS=`
+precision mediump float;
+varying vec4 vC;
+
+void main(){
+  gl_FragColor=vC;
+}
+`;
+
+/* -------------------------------------------------------
+   COMPILACIÓN DE SHADERS
+------------------------------------------------------- */
+
+function sh(type,src) {
+  const s=gl.createShader(type);
+
+  gl.shaderSource(s,src);
+  gl.compileShader(s);
+
+  if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) {
+    throw new Error(gl.getShaderInfoLog(s));
+  }
+
+  return s;
+}
+
+const prog=gl.createProgram();
+
+gl.attachShader(prog,sh(gl.VERTEX_SHADER,VS));
+gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,FS));
+
+gl.linkProgram(prog);
+
+if (!gl.getProgramParameter(prog,gl.LINK_STATUS)) {
+  throw new Error(gl.getProgramInfoLog(prog));
+}
+
+gl.useProgram(prog);
+
+const loc={};
+
+for (const n of ['aPos','aCol','aVec','aSF']) {
+  loc[n]=gl.getAttribLocation(prog,n);
+}
+
+const U={};
+
+for (const n of [
+  'uR','uT','uF','uAsp',
+  'uPs','uAlpha','uBias','uHair'
+]) {
+  U[n]=gl.getUniformLocation(prog,n);
+}
+
+/* -------------------------------------------------------
+   BUFFERS Y LIBERACIÓN DE MEMORIA
+------------------------------------------------------- */
+
+function buf(arr) {
+  const b=gl.createBuffer();
+
+  gl.bindBuffer(gl.ARRAY_BUFFER,b);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array(arr),
+    gl.STATIC_DRAW
+  );
+
+  return {
+    b,
+    n:arr.length/11
+  };
+}
+
+const B={
+  pts:buf(PTS),
+  hair:buf(HAIR),
+  conn:buf(CONN)
+};
+
+/*
+  Los datos ya están copiados a la GPU.
+  Podemos liberar las matrices originales de JavaScript.
+*/
+
+PTS.length=0;
+HAIR.length=0;
+CONN.length=0;
+surfSamples.length=0;
+
+/* -------------------------------------------------------
+   CONFIGURACIÓN DE ATRIBUTOS
+------------------------------------------------------- */
+
+function bind(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER,o.b);
+
+  const S=44;
+
+  gl.enableVertexAttribArray(loc.aPos);
+  gl.vertexAttribPointer(loc.aPos,3,gl.FLOAT,false,S,0);
+
+  gl.enableVertexAttribArray(loc.aCol);
+  gl.vertexAttribPointer(loc.aCol,3,gl.FLOAT,false,S,12);
+
+  gl.enableVertexAttribArray(loc.aVec);
+  gl.vertexAttribPointer(loc.aVec,3,gl.FLOAT,false,S,24);
+
+  gl.enableVertexAttribArray(loc.aSF);
+  gl.vertexAttribPointer(loc.aSF,2,gl.FLOAT,false,S,36);
+}
+
+/* -------------------------------------------------------
+   REDIMENSIONAMIENTO ADAPTATIVO
+------------------------------------------------------- */
+
+let W,H,DPR;
+
+function resize() {
+  W=Math.max(1,window.innerWidth);
+  H=Math.max(1,window.innerHeight);
+
+  /*
+    Presupuesto máximo de píxeles:
+    móvil: 2 millones
+    escritorio: 4 millones
+  */
+
+  const maxPixels=IS_MOBILE?2000000:4000000;
+  const deviceDPR=window.devicePixelRatio||1;
+
+  const pixelDPR=Math.sqrt(maxPixels/(W*H));
+
+  DPR=Math.min(
+    deviceDPR,
+    IS_MOBILE?1.35:1.75,
+    pixelDPR
+  );
+
+  cv.width=Math.max(1,Math.round(W*DPR));
+  cv.height=Math.max(1,Math.round(H*DPR));
+
+  gl.viewport(0,0,cv.width,cv.height);
+}
+
+addEventListener('resize',resize);
+resize();
+
+/* -------------------------------------------------------
+   ESTADO DE ANIMACIÓN
+------------------------------------------------------- */
+
+const mouse={
+  x:0,y:0,
+  tx:0,ty:0
+};
+
+let paused=false;
+let t=0;
+
+let lastFrameTime=0;
+let rafId=0;
+let frameScheduled=false;
+let contextLost=false;
+
+let rotY=-0.10;
+let rotX=0.04;
+
+let targetY=rotY;
+let targetX=rotX;
+
+let velocityY=0;
+let velocityX=0;
+
+let zoom=1;
+let targetZoom=1;
+
+let dragging=false;
+let lastX=0;
+let lastY=0;
+
+const activePointers=new Map();
+
+let pinchStart=0;
+let pinchZoomStart=1;
+
+const hint=document.getElementById('hint');
+
+setTimeout(()=>{
+  hint.classList.add('hide');
+},5200);
+
+/* -------------------------------------------------------
+   PROGRAMACIÓN SEGURA DE FOTOGRAMAS
+------------------------------------------------------- */
+
+function scheduleFrame() {
+  if (
+    !document.hidden &&
+    !contextLost &&
+    !frameScheduled
+  ) {
+    frameScheduled=true;
+    rafId=requestAnimationFrame(frameLoop);
+  }
+}
+
+/* -------------------------------------------------------
+   CONTROLES DE PUNTERO Y PANTALLA TÁCTIL
+------------------------------------------------------- */
+
+function distanceBetweenPointers() {
+  const pts=[...activePointers.values()];
+
+  return pts.length<2
+    ?0
+    :Math.hypot(
+      pts[0].x-pts[1].x,
+      pts[0].y-pts[1].y
+    );
+}
+
+function pointerDown(e) {
+  if (e.pointerType==='mouse' && e.button!==0) return;
+
+  activePointers.set(e.pointerId,{
+    x:e.clientX,
+    y:e.clientY
+  });
+
+  try {
+    cv.setPointerCapture(e.pointerId);
+  } catch (_) {}
+
+  if (activePointers.size===1) {
+    dragging=true;
+    lastX=e.clientX;
+    lastY=e.clientY;
+
+  } else if (activePointers.size===2) {
+    dragging=false;
+    pinchStart=distanceBetweenPointers();
+    pinchZoomStart=targetZoom;
+  }
+}
+
+function pointerMove(e) {
+  if (!activePointers.has(e.pointerId)) return;
+
+  const previous=activePointers.get(e.pointerId);
+
+  activePointers.set(e.pointerId,{
+    x:e.clientX,
+    y:e.clientY
+  });
+
+  if (activePointers.size>=2) {
+    const d=distanceBetweenPointers();
+
+    if (pinchStart>0) {
+      targetZoom=clamp(
+        pinchZoomStart*(d/pinchStart),
+        0.72,
+        1.65
+      );
+    }
+
+    return;
+  }
+
+  if (!dragging) return;
+
+  const dx=e.clientX-previous.x;
+  const dy=e.clientY-previous.y;
+
+  lastX=e.clientX;
+  lastY=e.clientY;
+
+  velocityY=dx*0.008;
+  velocityX=dy*0.007;
+
+  targetY+=velocityY;
+
+  targetX=clamp(
+    targetX+velocityX,
+    -1.15,
+    1.15
+  );
+}
+
+function pointerUp(e) {
+  activePointers.delete(e.pointerId);
+
+  if (activePointers.size<2) {
+    pinchStart=0;
+    pinchZoomStart=targetZoom;
+  }
+
+  if (activePointers.size===1) {
+    const remaining=[...activePointers.values()][0];
+
+    lastX=remaining.x;
+    lastY=remaining.y;
+    dragging=true;
+
+  } else {
+    dragging=false;
+  }
+}
+
+cv.addEventListener('pointerdown',pointerDown);
+cv.addEventListener('pointermove',pointerMove);
+cv.addEventListener('pointerup',pointerUp);
+cv.addEventListener('pointercancel',pointerUp);
+cv.addEventListener('lostpointercapture',pointerUp);
+
+/* Zoom con rueda del ratón */
+
+cv.addEventListener('wheel',e=>{
+  e.preventDefault();
+
+  targetZoom=clamp(
+    targetZoom-e.deltaY*0.001,
+    0.72,
+    1.65
+  );
+},{passive:false});
+
+/* Doble clic para restablecer */
+
+cv.addEventListener('dblclick',()=>{
+  targetZoom=1;
+  targetX=0.04;
+  targetY=-0.10;
+});
+
+/* Teclado */
+
+addEventListener('keydown',e=>{
+  if (e.key===' ') {
+    paused=!paused;
+    e.preventDefault();
+  }
+
+  if (e.key==='0') {
+    targetZoom=1;
+    targetX=0.04;
+    targetY=-0.10;
+  }
+});
+
+/* -------------------------------------------------------
+   MOTOR DE RENDERIZADO
+------------------------------------------------------- */
+
+function frameLoop(now) {
+  frameScheduled=false;
+
+  if (document.hidden || contextLost) return;
+
+  /*
+    Evita renderizar más de aproximadamente 60 FPS.
+  */
+
+  const frameInterval=1000/60;
+
+  if (
+    lastFrameTime &&
+    now-lastFrameTime<frameInterval-1
+  ) {
+    scheduleFrame();
+    return;
+  }
+
+  const dt=lastFrameTime
+    ?Math.min(0.05,(now-lastFrameTime)/1000)
+    :1/60;
+
+  lastFrameTime=now;
+
+  if (!paused) t+=dt;
+
+  mouse.x+=(mouse.tx-mouse.x)*0.05;
+  mouse.y+=(mouse.ty-mouse.y)*0.05;
+
+  if (!dragging) {
+    targetY+=velocityY;
+
+    targetX=clamp(
+      targetX+velocityX,
+      -1.15,
+      1.15
+    );
+
+    velocityY*=0.94;
+    velocityX*=0.94;
+  }
+
+  rotY+=(targetY-rotY)*0.12;
+  rotX+=(targetX-rotX)*0.12;
+  zoom+=(targetZoom-zoom)*0.12;
+
+  const ay=rotY+Math.sin(t*0.23)*0.025;
+  const ax=rotX+Math.sin(t*0.17+1)*0.018;
+
+  const cy=Math.cos(ay);
+  const sy=Math.sin(ay);
+  const cx=Math.cos(ax);
+  const sx=Math.sin(ax);
+
+  /*
+    R = Rx * Ry
+    Matriz en formato column-major.
+  */
+
+  const R=[
+    cy,
+    sx*sy,
+    -cx*sy,
+    0,
+    cx,
+    sx,
+    sy,
+    -sx*cy,
+    cx*cy
+  ];
+
+  const asp=cv.width/cv.height;
+
+  gl.depthMask(true);
+
+  /*
+    Fondo igual al color CSS #020817.
+  */
+
+  gl.clearColor(
+    2/255,
+    8/255,
+    23/255,
+    1
+  );
+
+  gl.clear(
+    gl.COLOR_BUFFER_BIT|
+    gl.DEPTH_BUFFER_BIT
+  );
+
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+
+  gl.uniformMatrix3fv(U.uR,false,R);
+
+  gl.uniform1f(U.uT,t);
+  gl.uniform1f(U.uAsp,asp);
+
+  gl.uniform1f(
+    U.uF,
+    Math.min(6/2.0,6*asp/1.8)*zoom
+  );
+
+  gl.uniform1f(
+    U.uPs,
+    Math.max(
+      1.6,
+      Math.min(cv.height,cv.width*1.2)/900*2.5
+    )
+  );
+
+  gl.uniform1f(
+    U.uHair,
+    1.0+0.45*Math.sin(t*0.55)
+  );
+
+  /* Puntos principales */
+
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+
+  gl.uniform1f(U.uAlpha,1);
+  gl.uniform1f(U.uBias,0);
+
+  bind(B.pts);
+  gl.drawArrays(gl.POINTS,0,B.pts.n);
+
+  /* Conexiones */
+
+  gl.enable(gl.BLEND);
+
+  gl.blendFunc(
+    gl.SRC_ALPHA,
+    gl.ONE_MINUS_SRC_ALPHA
+  );
+
+  gl.depthMask(false);
+
+  gl.uniform1f(U.uAlpha,0.2);
+
+  bind(B.conn);
+  gl.drawArrays(gl.LINES,0,B.conn.n);
+
+  /* Pelitos y detalles superficiales */
+
+  gl.uniform1f(U.uAlpha,0.7);
+  gl.uniform1f(U.uBias,0.004);
+
+  bind(B.hair);
+  gl.drawArrays(gl.LINES,0,B.hair.n);
+
+  scheduleFrame();
+}
+
+/* -------------------------------------------------------
+   CAMBIOS DE VISIBILIDAD
+------------------------------------------------------- */
+
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) {
+    if (rafId) cancelAnimationFrame(rafId);
+
+    frameScheduled=false;
+
+  } else {
+    lastFrameTime=0;
+    scheduleFrame();
+  }
+});
+
+/* -------------------------------------------------------
+   RECUPERACIÓN DEL CONTEXTO WEBGL
+------------------------------------------------------- */
+
+cv.addEventListener('webglcontextlost',e=>{
+  e.preventDefault();
+
+  contextLost=true;
+
+  if (rafId) cancelAnimationFrame(rafId);
+
+  frameScheduled=false;
+
+  hint.textContent='RESTAURANDO LA FLOR…';
+  hint.classList.remove('hide');
+});
+
+cv.addEventListener('webglcontextrestored',()=>{
+  /*
+    Los buffers y shaders anteriores dejan de ser válidos.
+    Recargar permite reconstruir la escena de forma segura.
+  */
+
+  location.reload();
+});
+
+/* -------------------------------------------------------
+   INICIO
+------------------------------------------------------- */
+
+scheduleFrame();
+
+</script>
+</body>
+</html>
